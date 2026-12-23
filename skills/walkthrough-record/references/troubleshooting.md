@@ -17,7 +17,7 @@ listing every violation (unknown keys, unknown step kinds, bad numbers, numeric
 ranges, URL scheme). `--validate-only` runs exactly this check and exits without
 ever launching a browser — use it as the lint step. Fix the YAML — the validator
 is authoritative for `schema: 1`. URL schemes are limited to `http`, `https`,
-`file`; viewport 320–3840×240–2400, fps 5–60, scale 1–3.
+`file`, for `goto` steps too; viewport 320–3840×240–2400, fps 5–60, scale 1–3.
 
 ## Selector and wait failures
 
@@ -26,6 +26,8 @@ is authoritative for `schema: 1`. URL schemes are limited to `http`, `https`,
 | `cannot resolve position of: <sel>` / waitFor timeout | Selector matches nothing or element hidden. Verify in the app; prefer stable `data-testid` hooks. All engine targets (zoom/ring/card/mask) are CSS selectors — Playwright text/role selectors work only for move/click/type targets. |
 | `zoom target not found` | Same — zoom/ring/card/mask use `document.querySelector`, CSS only. |
 | Recording hangs at a `wait` | `until: networkidle` never settles on websocket/SSE apps — switch to `wait: {for: "<selector>"}` or a fixed duration. |
+| `… is outside the visible area` | The recorder scrolls to an off-screen target by itself, but not while zoomed in. Put `zoom: reset` before the step, or pick a target inside the zoomed area. |
+| `mask selectors matched nothing` on the second page | Every top-level mask must match on every page the tour opens. Split the tour, or mask that element with a `mask` step once its page is up (it is in the video until that step). |
 | Clicks land but nothing happens | The app needs hover-intent or focus first: add a `hover`/`move` step before the click, or a small `wait` after. |
 
 ## Zoom looks wrong
@@ -47,8 +49,10 @@ overlay lives on `<html>` and stays put. Consequences on some apps:
 
 ## Blank, black, or missing video
 
-- Curtain black frames at the start = masks configured but never satisfied;
-  the run should have aborted — check the error.
+- Dark frames after a page load = the curtain, up until that page's masks match
+  (at most 10 s, then the run aborts with the selector).
+- `dependencies are not installed`: run `scripts/setup.sh`; an updated skill needs
+  it again.
 - Zero-byte webm: browser crashed; re-run with `--headed` to watch.
 - `ffmpeg failed`: read its stderr; the common cause is ffmpeg missing from
   PATH (`setup.sh` checks this).
@@ -73,13 +77,17 @@ is the trigger to prioritize the frame-stepped renderer (roadmap).
 - Covers are **opaque solids**, not blurs — blur leaves text length/shape
   inferable; if you want the blurred look for non-sensitive content, that's a
   theme decision, not a privacy tool.
-- Fail-closed: any mask selector matching 0 elements aborts before recording.
+- Fail-closed: any mask selector still matching 0 elements after 10 s aborts.
+- The masked element itself is not painted; the grey cover only marks the spot. So a
+  fast scroll cannot expose it for a frame. It stays clickable and typable.
 - Selectors re-resolve every animation frame, so re-rendered/hydrated elements
   stay covered; geometry tracks moves/zooms.
 - Navigations paint an opaque curtain until masks re-apply — black flash on
   `goto` steps is the privacy guarantee, not a bug.
-- Ceiling: masks cannot cover content inside cross-origin iframes; don't record
-  such pages with secrets visible.
+- A mask added by a `mask` step is kept for later pages, where it covers its target
+  if there is one. What was on screen before the step stays visible in the video.
+- Ceiling: masks cannot reach inside iframes. With any mask set, every iframe is
+  covered whole; without one, iframes record as they are.
 - Never put real credentials in scenarios; use `storageState` (an auth JSON the
   user keeps out of version control) for logged-in tours.
 
@@ -101,9 +109,7 @@ the recording, so every fix here is a re-export.
 
 ## Scale and layout differences
 
-`output.scale` (default 2) doubles the viewport and applies `html {zoom}` — per
-the [CSS spec](https://drafts.csswg.org/css-viewport/#zoom-property), zoom
-affects layout (unlike `transform`), which is what makes text rasterize crisply.
-Media queries therefore see base×2 width. If the app changes layout between base
-and base×2 (max-width breakpoints), set `output: {scale: 1}` and accept 1× output,
-or raise the base viewport.
+`output.scale` (default 2) is the device pixel ratio. The page lays out at
+`viewport`, so breakpoints, `100vh` columns and `srcset` images behave as on a HiDPI
+screen, and the master is `viewport × scale` pixels. If the layout is not the one you
+expect, the fix is `viewport`, never `scale`. `scale: 1` only saves size and CPU.

@@ -8,3 +8,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  # The recorder's pinned npm deps. After a bump: scripts/self-test.mjs in that folder.
+  - package-ecosystem: npm
+    directory: /skills/walkthrough-record/scripts
+    schedule:
+      interval: monthly

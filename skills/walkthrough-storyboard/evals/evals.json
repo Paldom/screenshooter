@@ -55,6 +55,47 @@
         "keeps frame settings under output.frame, not in the theme block, and does not turn chrome on by default",
         "flags that framing costs ~20% of the app's linear resolution so it should not be combined with output.scale 1"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "storyboard a short product tour of app.html, save it as tour.yaml",
+      "files": {
+        "app.html": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Ledgerly</title></head>\n<body>\n<nav><a href=\"#invoices\" data-testid=\"nav-invoices\">Invoices</a></nav>\n<main>\n  <p>Signed in as <span data-testid=\"account-email\">dana.whitfield@example.com</span></p>\n  <section data-testid=\"revenue-card\"><h2>Revenue</h2><strong>48,200 EUR</strong></section>\n  <button data-testid=\"export-report\">Export report</button>\n  <p data-testid=\"export-done\" hidden>Report ready</p>\n</main>\n<script>\ndocument.querySelector('[data-testid=export-report]').onclick = () =>\n  setTimeout(() => { document.querySelector('[data-testid=export-done]').hidden = false; }, 900);\n</script>\n</body>\n</html>\n"
+      },
+      "expected_behavior": [
+        "writes a scenario the recorder's validator accepts, with steps on the page's own data-testid hooks",
+        "masks the signed-in e-mail address without being told to",
+        "asserts that the report is ready after the export click, and zooms at most once per logical step"
+      ],
+      "checks": [
+        {
+          "file_exists": "tour.yaml"
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "(?m)^mask:[^\\n]*(\\n\\s*-[^\\n]*)*account-email"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "-\\s+click:\\s*(\\{\\s*)?(target:\\s*)?[\"']?\\[data-testid=[\"']?export-report"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "-\\s+assert:\\s*(\\{\\s*)?(visible:[^\\n]*export-done|text:[^\\n]*Report ready)"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "-\\s+zoom:\\s*(\\{\\s*)?to:"
+          ]
+        }
+      ]
     }
   ]
 }

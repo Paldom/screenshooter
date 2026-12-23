@@ -66,6 +66,62 @@
         "re-exports from the existing webm master instead of re-recording",
         "reports the final file size and settings used"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "add a mac window header that says Acme to our tour video, edit tour.yaml, don't record yet",
+      "files": {
+        "tour.yaml": "schema: 1\nname: acme-tour\nurl: https://staging.acme.example/dashboard\nviewport: { width: 1280, height: 800 }\ntheme: glass\noutput:\n  fps: 30\n  gif: { width: 960, fps: 12 }\nsteps:\n  - card: { style: hero, title: \"Meet Acme\", body: \"Everything your team ships, in one calm view.\", duration: 2.2 }\n  - wait: { until: networkidle }\n  - click: \"[data-testid=open-reports]\"\n  - assert: { visible: \"[data-testid=reports-table]\" }\n  - card: { title: \"Reports in one click\", body: \"Every weekly number, ready before the meeting.\", at: \"[data-testid=reports-table]\", duration: 3 }\n"
+      },
+      "expected_behavior": [
+        "adds output.frame with chrome: true and the title, and leaves the steps alone",
+        "says that framing happens at export, so an existing recording needs no new take"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "tour.yaml",
+            "(?m)^  frame:(?:[^\\n]*|(?:\\n {4,}[^\\n]*)+?)\\bchrome:\\s*true"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "(?m)^  frame:(?:[^\\n]*|(?:\\n {4,}[^\\n]*)+?)\\btitle:\\s*[\"']?Acme[\"']?"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "-\\s+click:[^\\n]*open-reports"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "quality",
+      "prompt": "our dashboard keeps a websocket open and the recording hangs at step 2, fix tour.yaml",
+      "files": {
+        "tour.yaml": "schema: 1\nname: acme-tour\nurl: https://staging.acme.example/dashboard\nviewport: { width: 1280, height: 800 }\ntheme: glass\noutput:\n  fps: 30\n  gif: { width: 960, fps: 12 }\nsteps:\n  - card: { style: hero, title: \"Meet Acme\", body: \"Everything your team ships, in one calm view.\", duration: 2.2 }\n  - wait: { until: networkidle }\n  - click: \"[data-testid=open-reports]\"\n  - assert: { visible: \"[data-testid=reports-table]\" }\n  - card: { title: \"Reports in one click\", body: \"Every weekly number, ready before the meeting.\", at: \"[data-testid=reports-table]\", duration: 3 }\n"
+      },
+      "expected_behavior": [
+        "names the cause: networkidle never settles while a websocket is open",
+        "waits for the element the next step needs instead of a fixed pause"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "tour.yaml",
+            "-\\s+wait:\\s*(\\{\\s*)?for:\\s*[\"']?\\[data-testid=[\"']?open-reports"
+          ]
+        },
+        {
+          "file_regex": [
+            "tour.yaml",
+            "\\A(?![\\s\\S]*networkidle)"
+          ]
+        }
+      ]
     }
   ]
 }

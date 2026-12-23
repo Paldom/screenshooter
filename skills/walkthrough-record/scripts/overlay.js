@@ -1,15 +1,11 @@
 // Injected overlay engine: fake cursor, click ripples, spotlight ring, masks,
 // explanation cards, camera zoom. Lives on document.documentElement; the camera
 // transform is applied to <body> only, so overlay visuals never zoom with it.
-// The whole document (app + overlay) may run under `html { zoom: Z }` for crisp
-// 2x rendering: rects/events arrive in visual px, style offsets are local px,
-// so every position write divides by Z (sizes need no conversion).
 (() => {
   if (window.__shooter) return;
 
   const T = window.__shooterTheme || {};
-  const Z = T.__zoom || 1;
-  const px = v => (v / Z) + 'px';
+  const px = v => v + 'px';
   const cursorT = T.cursor || {};
   const cardT = T.card || {};
   const cameraT = T.camera || {};
@@ -152,8 +148,8 @@
   // already happened on the driver side, so no extra lag here.
   let cx = -1000, cy = -1000;
   const paint = () => {
-    cursor.style.left = px(cx - hotX * Z);
-    cursor.style.top = px(cy - hotY * Z);
+    cursor.style.left = px(cx - hotX);
+    cursor.style.top = px(cy - hotY);
   };
   function spawnClick(x, y) {
     if (clickAnim === 'none') return;
@@ -204,12 +200,11 @@
       const docY = (r.top + r.height / 2 + sy - cur.ty) / cur.scale;
       let tx = vw / 2 + sx - docX * scale;
       let ty = vh / 2 + sy - docY * scale;
-      const docW = Math.max(document.documentElement.scrollWidth * Z, vw);
-      const docH = Math.max(document.documentElement.scrollHeight * Z, vh);
+      const docW = Math.max(document.documentElement.scrollWidth, vw);
+      const docH = Math.max(document.documentElement.scrollHeight, vh);
       tx = Math.min(sx, Math.max(sx + vw - docW * scale, tx));
       ty = Math.min(sy, Math.max(sy + vh - docH * scale, ty));
-      // body's translate px are local units under html zoom
-      this.apply(scale, tx / Z, ty / Z, duration);
+      this.apply(scale, tx, ty, duration);
       this._t = { tx, ty };
     },
     reset(duration) { this.apply(1, 0, 0, duration); this._t = { tx: 0, ty: 0 }; },
@@ -239,34 +234,33 @@
     return id;
   }
   function placeCard(el, cfg) {
-    // all math in visual px; converted at the style writes
     const vw = window.innerWidth, vh = window.innerHeight;
     el.style.visibility = 'hidden';
     el.style.left = '0px'; el.style.top = '0px';
-    const cw = (el.offsetWidth || cardT.width || 290) * Z; // measured: pill cards auto-size
-    const ch = (el.offsetHeight || 110) * Z;
+    const cw = el.offsetWidth || cardT.width || 290; // measured: pill cards auto-size
+    const ch = el.offsetHeight || 110;
     const anchor = cfg.at ? document.querySelector(cfg.at) : null;
     let x, y;
     if (anchor) {
       const r = anchor.getBoundingClientRect();
       const side = cfg.side || pickSide(r, vw, vh, cw, ch);
-      if (side === 'right') { x = r.right + 18 * Z; y = r.top + r.height / 2 - ch / 2; }
-      else if (side === 'left') { x = r.left - cw - 18 * Z; y = r.top + r.height / 2 - ch / 2; }
-      else if (side === 'top') { x = r.left + r.width / 2 - cw / 2; y = r.top - ch - 16 * Z; }
-      else { x = r.left + r.width / 2 - cw / 2; y = r.bottom + 16 * Z; }
+      if (side === 'right') { x = r.right + 18; y = r.top + r.height / 2 - ch / 2; }
+      else if (side === 'left') { x = r.left - cw - 18; y = r.top + r.height / 2 - ch / 2; }
+      else if (side === 'top') { x = r.left + r.width / 2 - cw / 2; y = r.top - ch - 16; }
+      else { x = r.left + r.width / 2 - cw / 2; y = r.bottom + 16; }
     } else {
       const pos = cfg.position || 'bottom-right';
-      x = pos.includes('left') ? 24 * Z : vw - cw - 24 * Z;
-      y = pos.includes('top') ? 24 * Z : vh - ch - 24 * Z;
+      x = pos.includes('left') ? 24 : vw - cw - 24;
+      y = pos.includes('top') ? 24 : vh - ch - 24;
     }
-    el.style.left = px(Math.max(14 * Z, Math.min(vw - cw - 14 * Z, x)));
-    el.style.top = px(Math.max(14 * Z, Math.min(vh - ch - 14 * Z, y)));
+    el.style.left = px(Math.max(14, Math.min(vw - cw - 14, x)));
+    el.style.top = px(Math.max(14, Math.min(vh - ch - 14, y)));
     el.style.visibility = '';
   }
   function pickSide(r, vw, vh, cw, ch) {
-    if (r.right + cw + 32 * Z < vw) return 'right';
-    if (r.left - cw - 32 * Z > 0) return 'left';
-    if (r.bottom + ch + 30 * Z < vh) return 'bottom';
+    if (r.right + cw + 32 < vw) return 'right';
+    if (r.left - cw - 32 > 0) return 'left';
+    if (r.bottom + ch + 30 < vh) return 'bottom';
     return 'top';
   }
   function hideCard(id) {
@@ -291,14 +285,19 @@
   }
   const ringHide = () => { ring.classList.remove('on'); ring.style.boxShadow = 'none'; };
 
-  // ---- masks (privacy blurs; selectors re-resolved every frame, fail-closed) ----
+  // ---- masks (opaque covers; selectors re-resolved every frame, fail-closed) ----
+  // The box alone is not enough: threaded scrolling moves the app a frame before the box
+  // follows. So the target is not painted at all (opacity keeps it clickable and typable).
   const maskSelectors = [];
   const maskBoxes = [];
-  function mask(selectors) {
+  const maskStyle = document.createElement('style');
+  root.appendChild(maskStyle);
+  function mask(selectors, optional = false) {
     const missing = [];
     for (const sel of selectors) {
-      if (!document.querySelectorAll(sel).length) missing.push(sel);
-      else maskSelectors.push(sel);
+      if (!optional && !document.querySelectorAll(sel).length) { missing.push(sel); continue; }
+      maskSelectors.push(sel);
+      maskStyle.append(`${sel}{opacity:0!important;transition:none!important}\n`);
     }
     if (missing.length) return missing;
     if (maskSelectors.length && !mask._raf) {
@@ -339,7 +338,9 @@
       if (m && (m[4] == null || +m[4] > 0.5)) { bg = [+m[1], +m[2], +m[3]]; break; }
     }
     const lum = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255;
-    return { accent: auto || sampleAccent() || accent, bg: `rgb(${bg.join(',')})`, isDark: lum < 0.5 };
+    // nothing to sample and no theme accent of its own → null, and the frame falls back to indigo
+    const themed = /^(auto|#ff6a4d)?$/i.test(cardT.accent || '') ? null : cardT.accent;
+    return { accent: auto || sampleAccent() || themed, bg: `rgb(${bg.join(',')})`, isDark: lum < 0.5 };
   }
 
   window.__shooter = { camera, showCard, hideCard, ringShow, ringHide, mask, context: pageContext };

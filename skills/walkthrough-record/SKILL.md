@@ -11,7 +11,7 @@ Runs the bundled Playwright recorder: a scenario YAML in, a cinematic webm maste
 out, plus mp4 (H.264, faststart) and gif (two-pass palette) exports. The recorder
 drives a real Chromium, injects an overlay engine (eased bezier cursor, click
 ripples, spotlight ring, privacy masks, explanation cards, camera zoom) and
-captures with Playwright's `page.screencast` at crisp 2× resolution. An optional
+captures with Playwright's `page.screencast` at a device pixel ratio of 2. An optional
 framing pass then insets the capture into a wallpaper canvas — rounded corners,
 soft shadow, optional macOS window header.
 
@@ -27,10 +27,13 @@ unreproducible takes, soft text, and 20 MB GIFs.
 
 ## Workflow
 
-1. **Setup once per machine.** Run `bash "${CLAUDE_SKILL_DIR}/scripts/setup.sh"`.
-   It verifies Node ≥ 20 and ffmpeg, installs pinned deps (playwright 1.61.1,
-   yaml 2.8.0) next to the scripts, and installs Chromium. It exits non-zero with
-   the exact missing prerequisite — surface that message, don't improvise installs.
+1. **Setup once per install.** Run `bash "${CLAUDE_SKILL_DIR}/scripts/setup.sh"`,
+   and again after the skill was updated: the deps live next to the scripts.
+   It verifies Node ≥ 20 and ffmpeg, installs the locked deps (playwright 1.66.1,
+   yaml 2.9.1), and installs Chromium. It exits non-zero with the exact missing
+   prerequisite — surface that message, don't improvise installs. In doubt whether
+   the machine can record at all: `node "${CLAUDE_SKILL_DIR}/scripts/self-test.mjs"`
+   (about 20 s, local pages only).
 2. **Get a scenario.** Use the one the user provides, or storyboard one first
    (that's the sibling skill's job). No scenario and they just want to see it work?
    Record the bundled demo: `"${CLAUDE_SKILL_DIR}/assets/demo/orbit-tour.yaml"`.
@@ -48,8 +51,9 @@ unreproducible takes, soft text, and 20 MB GIFs.
 4. **Verify before declaring success.** Check the logged `mp4 check:` line
    (width,height,frames | seconds), then extract 3–4 spot frames and look at them:
    ```bash
-   ffmpeg -y -i out/<name>.mp4 -vf "select='not(mod(n\,400))'" -vsync vfr /tmp/frame%d.png
+   ffmpeg -y -i walkthrough-out/<name>.mp4 -vf "select='not(mod(n\,400))'" -fps_mode vfr walkthrough-out/check-%d.png
    ```
+   400 suits a 55 s tour at 30 fps; for a shorter one use a quarter of the frame count.
    Confirm: cursor visible and smooth, cards readable and inside the frame, zooms
    centered on their targets, no masked content leaking.
 5. **Frame it** (optional, off unless the scenario asks). `output.frame` insets the
@@ -96,14 +100,21 @@ unreproducible takes, soft text, and 20 MB GIFs.
   Apps whose fixed/sticky chrome or JS reads viewport rects during a zoom can
   misbehave; the fix is scenario-side (zoom-free beat or different target), see
   troubleshooting. Compositor-side zoom is roadmap, not shipped — don't promise it.
-- **2× crispness uses `html {zoom}` with a doubled viewport**, so media queries
-  see base×2 width. Desktop-first apps render identically; apps with max-width
-  breakpoints in between need `output: {scale: 1}`.
+- **`output.scale` is a device pixel ratio**, not a bigger page: breakpoints and
+  `100vh` layouts follow `viewport`, exactly as on a HiDPI screen. For a mobile or
+  tablet layout, change `viewport`.
+- **Tours may cross page loads.** After a click that opens a new page, the cursor,
+  cards and masks come back on their own; the camera is reset. Put an `assert` or
+  `wait: {for: …}` right after such a click, so the next card waits for the page.
 - **Masks are opaque and fail-closed**: solid covers (not blurs — blur leaks
   shape/length), re-resolved every frame; a mask selector matching nothing
-  aborts the run; navigations paint a curtain until masks re-apply. Don't "fix"
-  an abort by deleting the mask — find the right selector. Masks can't reach
-  inside cross-origin iframes.
+  aborts the run (after a 10 s wait for client-rendered content); navigations paint
+  a curtain until masks re-apply. Don't "fix" an abort by deleting the mask — find
+  the right selector. Top-level masks must match on every page the tour opens. With
+  any mask set, iframes stay covered whole: masks can't reach inside them.
+- **The app's Content-Security-Policy is switched off** in the recording browser,
+  because a strict one would refuse the injected overlay. Nothing else changes, but
+  don't use a take as proof that a page works under its policy.
 - `wait: {until: networkidle}` hangs on apps with persistent websockets — prefer
   `wait: {for: selector}`.
 - Exports overwrite same-named outputs (iterative renders are the norm); use
@@ -126,7 +137,8 @@ unreproducible takes, soft text, and 20 MB GIFs.
 - `scripts/record.mjs` — recorder CLI (validates, records, exports; exit ≠ 0 on any failure)
 - `scripts/overlay.js` — injected overlay engine (cursor/cards/ring/masks/camera)
 - `scripts/frame.mjs` — export-time framing (wallpaper/shadow/corners/macOS header); `node frame.mjs --self-test`
-- `scripts/setup.sh` — one-time dependency setup, `scripts/themes/` — theme presets
+- `scripts/self-test.mjs` — end-to-end check of the recorder on this machine; run it after changing a pinned version
+- `scripts/setup.sh` — dependency setup, `scripts/themes/` — theme presets
 - `assets/demo/` — bundled demo app (orbit.html) + demo scenario (orbit-tour.yaml)
 - `references/export-profiles.md` — mp4/gif budgets per destination (README, YouTube, Vimeo, in-app)
 - `references/troubleshooting.md` — failure→fix table, zoom compat notes, pacing audit commands

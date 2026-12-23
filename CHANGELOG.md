@@ -7,6 +7,63 @@ versioning: [SemVer](https://semver.org) on the plugin manifest
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+Run `scripts/setup.sh` of `walkthrough-record` once more after updating: the pinned
+Playwright and its Chromium changed.
+
+### Added
+- `walkthrough-record`: `scripts/self-test.mjs` records two local pages and checks the
+  result, to tell in about 20 seconds whether a machine can record.
+- `walkthrough-record`: a click on something below the fold scrolls there first. If the
+  target still cannot be reached, the run stops instead of clicking on nothing.
+- The pre-flight check also reports steps without their required argument, cards that are
+  not a mapping, and `goto` addresses that are not http, https or file.
+
+### Changed
+- Playwright 1.61.1 → 1.66.1 and yaml 2.8.0 → 2.9.1. The video is now captured at
+  `output.fps`; before, it was always captured at 25 fps, and a 30 or 60 fps mp4 only
+  repeated frames.
+- `output.scale` is now a real device pixel ratio. Before, the page was laid out at twice
+  its width and height and enlarged, so the bottom of full-height (`100vh`) layouts fell
+  out of the picture, breakpoints saw the wrong width, and zooms near an edge showed an
+  empty strip. Scenarios that set `scale: 1` only to avoid this can drop it.
+- Framed GIFs build their palette from whole frames: no more dotted patches in the
+  wallpaper, at about the same size.
+- `walkthrough-storyboard` recommends the `glass` theme for light apps and `paper` for
+  dark ones, and goes on to the recording when you asked for a video, not a plan.
+- README rewritten around what you get, with a new render of the demo.
+- skillskit 0.4 tooling: live evals against a real agent and stricter checks. The recorder's
+  self-test was run on the pinned Chromium 161.
+
+### Fixed
+- Tours that load a new page with a click lost the cursor, cards and masks, and stopped
+  at the next card; with masks the rest of the video was black. They now come back on
+  every page.
+- Apps with a strict Content-Security-Policy could not be recorded at all.
+- Masks failed on apps that render after the page load; the recorder now waits up to 10
+  seconds for them. A single selector is accepted as well as a list.
+- `dblclick` never sent a double click. `assert: {text: …}` did not wait. `goto` did not
+  take a relative path. `type` failed on a number. `frozenTime` broke apps that call
+  `Date()`.
+- Framed videos and GIFs ignored `output.fps` and `gif.fps` and came out at 25 fps.
+- Long smooth scrolls were still moving when the next step started.
+- `background: auto` fell back to a muddy red for apps without a brand colour; it is
+  indigo now, as documented.
+- The frame check in `walkthrough-record` used `-vsync`, which ffmpeg 9 removed, and
+  looked in the wrong folder.
+- Missing dependencies and unreadable files end in one clear line, not a stack trace, and
+  options may come before the file name.
+
+### Security
+- Privacy masks could miss a frame while the page scrolled, and a mask added in the middle
+  of a tour was lost on the next page. A masked element is no longer painted at all, and
+  added masks are kept. If you published a video with masks, look through it again,
+  above all where it scrolls.
+- yaml 2.8.0 had a known denial-of-service issue
+  ([GHSA-48c2-rrv3-qjmp](https://github.com/advisories/GHSA-48c2-rrv3-qjmp)).
+- Setup installs exactly the locked packages and runs no install scripts.
+
 ## [0.3.0] - 2026-08-31
 
 ### Added
@@ -20,7 +77,6 @@ versioning: [SemVer](https://semver.org) on the plugin manifest
 - README quick-start now shows the skills-level invocation instead of running
   the skill's bundled `setup.sh` and `record.mjs` directly — those are
   implementation detail a reader should never have to type.
-
 
 ## [0.2.0] — 2026-08-21
 

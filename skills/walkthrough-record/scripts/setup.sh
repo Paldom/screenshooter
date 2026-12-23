@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup for the screenshooter recorder: pinned npm deps + Chromium + ffmpeg check.
-# Exits non-zero with a actionable message on any missing prerequisite.
+# Exits non-zero with an actionable message on any missing prerequisite.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -15,9 +15,10 @@ command -v ffmpeg >/dev/null 2>&1 || fail "ffmpeg not found on PATH — install 
 command -v npm >/dev/null 2>&1 || fail "npm not found (comes with Node.js)"
 
 echo "setup: installing pinned npm dependencies into $HERE ..."
-npm install --prefix "$HERE" --no-fund --no-audit --loglevel=error || fail "npm install failed"
+# ci + ignore-scripts: exactly the locked versions, and no package code runs at install time
+npm ci --prefix "$HERE" --ignore-scripts --no-fund --no-audit --loglevel=error || fail "npm ci failed"
 
 echo "setup: ensuring Playwright Chromium is installed ..."
-(cd "$HERE" && npx playwright install chromium) || fail "playwright install chromium failed"
+(cd "$HERE" && npx --no-install playwright install chromium) || fail "playwright install chromium failed"
 
 echo "setup: OK — record with: node \"$HERE/record.mjs\" <scenario.yaml> --out <dir>"

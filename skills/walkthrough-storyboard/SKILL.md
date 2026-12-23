@@ -38,8 +38,10 @@ wall-of-text callouts, no narrative spine, brittle selectors.
 4. **Write the YAML** against `references/scenario-schema.md` (pinned to
    `schema: 1`). Prefer waits on selectors over sleeps; let move durations
    auto-compute from distance; add an `assert` after state-changing actions.
-5. **Pick the look** per `references/theming.md`: default coral-glass, `indigo`,
-   `paper` (for dark apps), or an inline `theme:` block. Card contrast ≥ 4.5:1.
+5. **Pick the look** per `references/theming.md`: `theme: glass` for a light app
+   (the flagship: frosted cards, halo cursor, accent sampled from the app), `paper`
+   for a dark one, another preset for a brand tone, or an inline `theme:` block.
+   Without a `theme:` key you get dark cards with a coral accent. Card contrast ≥ 4.5:1.
    Then decide the **frame**: `output.frame` puts the capture on a wallpaper canvas
    with rounded corners and a shadow (`background: auto` derives it from the app;
    `chrome: true` adds a macOS window header). Full-bleed stays the default —
@@ -48,9 +50,10 @@ wall-of-text callouts, no narrative spine, brittle selectors.
 6. **Validate and hand off.** If the recorder is installed, lint the YAML with
    its browser-free mode:
    `node <walkthrough-record>/scripts/record.mjs scenario.yaml --validate-only`
-   (exits 0 on a clean schema, never launches Chromium). Then hand the scenario
-   to `walkthrough-record` to record; iterate on pacing from what the frames
-   show, not from imagination.
+   (exits 0 on a clean schema, never launches Chromium; if it says dependencies
+   are not installed, run `setup.sh` next to it first). When the user asked for a
+   video rather than a plan, the scenario is only halfway: load `walkthrough-record`
+   and record it. Iterate on pacing from what the frames show, not from imagination.
 
 ## Output spec
 

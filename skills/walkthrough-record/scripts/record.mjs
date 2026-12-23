@@ -4,30 +4,38 @@
 // ripples, cards, spotlight, masks, camera zoom), records with page.screencast,
 // exports via ffmpeg. Realtime capture; a frame-stepped renderer is the known
 // upgrade path if capture jitter ever matters (ponytail: realtime is enough today).
-import { chromium } from 'playwright';
-import { parse } from 'yaml';
-import { frameErrors, framePlan, renderLayers, frameGraph } from './frame.mjs';
+import { frameErrors, framePlan, renderLayers, frameGraph, frameInputs } from './frame.mjs';
 import { readFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve, join, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const noDeps = e => {
+  if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e;
+  fail(`dependencies are not installed — run: bash "${join(HERE, 'setup.sh')}"`);
+};
+const { parse } = await import('yaml').catch(noDeps);
 
 // ---------- args ----------
-const args = process.argv.slice(2);
-if (!args[0] || args.includes('--help')) {
-  console.error('usage: node record.mjs <scenario.yaml> [--out DIR] [--webm-only] [--headed] [--validate-only]');
-  process.exit(args.includes('--help') ? 0 : 2);
+const USAGE = 'usage: node record.mjs <scenario.yaml> [--out DIR] [--webm-only] [--headed] [--validate-only]';
+let cli;
+try {
+  cli = parseArgs({ allowPositionals: true, options: {
+    out: { type: 'string' }, 'webm-only': { type: 'boolean' }, headed: { type: 'boolean' },
+    'validate-only': { type: 'boolean' }, help: { type: 'boolean' } } });
+} catch (e) { console.error(`${e.message}\n${USAGE}`); process.exit(2); }
+if (cli.values.help || cli.positionals.length !== 1) {
+  console.error(USAGE);
+  process.exit(cli.values.help ? 0 : 2);
 }
-const scenarioPath = resolve(args[0]);
-const outDirArg = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
-const webmOnly = args.includes('--webm-only');
-const headed = args.includes('--headed');
-const validateOnly = args.includes('--validate-only');
+const scenarioPath = resolve(cli.positionals[0]);
+const { out: outDirArg, 'webm-only': webmOnly, headed, 'validate-only': validateOnly } = cli.values;
 
 // ---------- scenario + theme ----------
-const scenario = parse(readFileSync(scenarioPath, 'utf8'));
+let scenario;
+try { scenario = parse(readFileSync(scenarioPath, 'utf8')); } catch (e) { fail(`cannot read ${scenarioPath}: ${e.message}`); }
 if (!scenario?.url) fail('scenario needs a top-level `url`');
 if (!Array.isArray(scenario.steps) || !scenario.steps.length) fail('scenario needs a non-empty `steps` list');
 
@@ -72,12 +80,20 @@ const STEP_KEYS = {
   zoom: ['to', 'scale', 'duration', 'reset'], card: ['kicker', 'title', 'body', 'at', 'side', 'position', 'style', 'duration', 'sticky'],
   hidecards: [], ring: ['to', 'pad', 'dim'], mask: [], scroll: ['to', 'by'],
 };
+// Missing ones would only surface mid-take, after the recording time is spent.
+const REQUIRED = {
+  goto: ['url'], move: ['to'], hover: ['to'], type: ['text'], press: ['key'], select: ['target', 'value'], ring: ['to'],
+};
+const isUrl = u => /^[a-z][a-z0-9+.-]*:/i.test(u);
+const urlAllowed = u => !isUrl(u) || /^(https?|file):/i.test(u);
+const isSelectors = m => [].concat(m).every(x => typeof x === 'string' && x.trim());
 function validateScenario(s) {
   const errs = [];
   if (s.schema != null && s.schema !== 1) errs.push(`schema: unsupported version ${s.schema} (this recorder implements schema 1)`);
   for (const k of Object.keys(s)) if (!TOP_KEYS.has(k)) errs.push(`unknown top-level key '${k}' (allowed: ${[...TOP_KEYS].join(', ')})`);
   if (typeof s.url !== 'string') errs.push('`url` must be a string');
-  else if (/^[a-z][a-z0-9+.-]*:/i.test(s.url) && !/^(https?|file):/i.test(s.url)) errs.push(`url scheme not allowed: ${s.url} (http, https or file only)`);
+  else if (!urlAllowed(s.url)) errs.push(`url scheme not allowed: ${s.url} (http, https or file only)`);
+  if (s.mask != null && !isSelectors(s.mask)) errs.push('mask must be a CSS selector or a list of them');
   const vp = s.viewport ?? {};
   if (vp.width != null && !(vp.width >= 320 && vp.width <= 3840)) errs.push('viewport.width must be 320-3840');
   if (vp.height != null && !(vp.height >= 240 && vp.height <= 2400)) errs.push('viewport.height must be 240-2400');
@@ -97,7 +113,16 @@ function validateScenario(s) {
     const kind = keys[0];
     if (!(kind in STEP_KEYS)) { errs.push(`${where}: unknown step kind '${kind}'`); return; }
     const arg = step[kind];
-    if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+    const map = arg && typeof arg === 'object' && !Array.isArray(arg);
+    if (REQUIRED[kind] && !(typeof arg === 'string' && kind !== 'select')) {
+      for (const k of REQUIRED[kind]) if (arg?.[k] == null) errs.push(`${where}: '${kind}' needs '${k}'`);
+    }
+    if (kind === 'card' && !map) errs.push(`${where}: 'card' must be a mapping (title, body, …)`);
+    if (kind === 'zoom' && map && arg.to == null && !arg.reset) errs.push(`${where}: 'zoom' needs 'to' (or reset)`);
+    if (kind === 'mask' && !(arg && isSelectors(arg))) errs.push(`${where}: 'mask' must be a CSS selector or a list of them`);
+    const dest = kind === 'goto' ? arg?.url ?? arg : null;
+    if (typeof dest === 'string' && !urlAllowed(dest)) errs.push(`${where}: url scheme not allowed: ${dest} (http, https or file only)`);
+    if (map) {
       for (const k of Object.keys(arg)) {
         if (k !== 'id' && !STEP_KEYS[kind].includes(k)) errs.push(`${where}: unknown key '${k}' for '${kind}' (allowed: ${STEP_KEYS[kind].join(', ') || 'none'})`);
       }
@@ -118,12 +143,18 @@ if (validateOnly) {
   process.exit(0);
 }
 
-const base = { width: scenario.viewport?.width ?? 1280, height: scenario.viewport?.height ?? 800 };
-// Rendering scale: viewport runs at base*scale CSS px with `html { zoom: scale }`,
-// which rasterizes the app at true 2x for crisp text. Apps with strict
-// viewport-width media queries may lay out differently; set output.scale: 1 then.
+// The page runs at its real CSS viewport; `output.scale` only raises the device pixel
+// ratio, so breakpoints, 100vh layouts and srcset images behave as on a HiDPI screen.
+// The launch flag is load-bearing: without it the screencast captures at 1x.
+const view = { width: scenario.viewport?.width ?? 1280, height: scenario.viewport?.height ?? 800 };
 const scale = scenario.output?.scale ?? 2;
-const view = { width: base.width * scale, height: base.height * scale };
+const raster = { width: Math.round(view.width * scale), height: Math.round(view.height * scale) };
+const captureFps = scenario.output?.fps ?? 30;
+// Top-level masks must match on every page of the tour; masks added by a `mask` step
+// are carried to later pages and cover their targets whenever those exist.
+const masks = [].concat(scenario.mask ?? []);
+const stepMasks = [];
+const curtained = masks.length > 0 || scenario.steps.some(st => st?.mask);
 const outDir = resolve(outDirArg ?? scenario.output?.dir ?? 'out');
 mkdirSync(outDir, { recursive: true });
 // basename() so a scenario `name` can never traverse outside the output dir
@@ -140,7 +171,7 @@ async function movePointer(page, to, durationOverride) {
   const dist = Math.hypot(to.x - from.x, to.y - from.y);
   if (dist < 2) return;
   const m = theme.movement;
-  let duration = durationOverride ?? Math.min(m.maxDuration, Math.max(m.minDuration, dist / (900 * scale * m.speed)));
+  let duration = durationOverride ?? Math.min(m.maxDuration, Math.max(m.minDuration, dist / (900 * m.speed)));
   const mx = (from.x + to.x) / 2, my = (from.y + to.y) / 2;
   const k = m.arc * arcFlip; arcFlip *= -1;
   const c = { x: mx - (to.y - from.y) * k, y: my + (to.x - from.x) * k };
@@ -152,22 +183,52 @@ async function movePointer(page, to, durationOverride) {
     const x = u * u * from.x + 2 * u * v * c.x + v * v * to.x;
     const y = u * u * from.y + 2 * u * v * c.y + v * v * to.y;
     await page.mouse.move(x, y);
+    mouse = { x, y };
     const target = t0 + (i / steps) * duration * 1000;
     const lag = target - Date.now();
     if (lag > 0) await sleep(lag);
   }
-  mouse = { ...to };
 }
 
-async function targetPoint(page, sel, offset = {}) {
+async function targetPoint(page, sel, offset = {}, pressing = true) {
   const loc = page.locator(sel).first();
   await loc.waitFor({ state: 'visible', timeout: 10000 });
-  const box = await loc.boundingBox();
-  if (!box) fail(`cannot resolve position of: ${sel}`);
-  return {
-    x: box.x + box.width * (offset.ax ?? 0.5) + (offset.dx ?? 0) * scale,
-    y: box.y + box.height * (offset.ay ?? 0.5) + (offset.dy ?? 0) * scale,
+  const locate = async () => {
+    const box = await loc.boundingBox();
+    if (!box) fail(`cannot resolve position of: ${sel}`);
+    return {
+      x: box.x + box.width * (offset.ax ?? 0.5) + (offset.dx ?? 0),
+      y: box.y + box.height * (offset.ay ?? 0.5) + (offset.dy ?? 0),
+    };
   };
+  const offscreen = p => p.x < 0 || p.y < 0 || p.x > view.width || p.y > view.height;
+  let point = await locate();
+  if (offscreen(point) && await page.evaluate(() => window.__shooter.camera.scale === 1)) {
+    await scrollTo(loc);
+    point = await locate();
+  }
+  if (offscreen(point)) {
+    // a press out here would hit nothing, and the take would carry on as if it had worked
+    const msg = `${sel} is outside the visible area — add a \`zoom: reset\` or \`scroll\` step before it`;
+    if (pressing) fail(msg);
+    log(`WARN ${msg}`);
+  }
+  return point;
+}
+
+// A long smooth scroll outlasts any fixed pause: wait until the target has stopped moving.
+async function scrollTo(loc) {
+  await Promise.all([sleep(700), loc.evaluate(el => new Promise(done => {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const t0 = performance.now();
+    let last, still = 0;
+    (function tick() {
+      const { top } = el.getBoundingClientRect();
+      still = top === last ? still + 1 : 0;
+      last = top;
+      if (still > 15 || performance.now() - t0 > 4000) done(); else requestAnimationFrame(tick);
+    })();
+  }))]);
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -177,17 +238,33 @@ const secs = v => (typeof v === 'number' ? v : parseFloat(v));
 const overlaySource = readFileSync(join(HERE, 'overlay.js'), 'utf8');
 let pageContext = null;   // {accent, bg, isDark} — sampled once, feeds `frame.background: auto`
 async function injectOverlay(page) {
-  if (scale !== 1) await page.evaluate(z => { document.documentElement.style.zoom = z; }, scale);
-  await page.evaluate(t => { window.__shooterTheme = t; }, { ...theme, __zoom: scale });
+  await page.evaluate(t => { window.__shooterTheme = t; }, theme);
   await page.addScriptTag({ content: overlaySource });
-  if (!pageContext) pageContext = await page.evaluate(() => window.__shooter.context());
-  if (scenario.mask?.length) {
-    const missing = await page.evaluate(sels => window.__shooter.mask(sels), scenario.mask);
+  if (curtained) {
+    // client-rendered apps fill in after `load`; the curtain is up while we wait
+    await page.waitForFunction(sels => sels.every(s => document.querySelector(s)), masks, { timeout: 10000 }).catch(() => {});
+    const missing = await page.evaluate(sels => window.__shooter.mask(sels), masks);
     if (missing.length) fail(`mask selectors matched nothing: ${missing.join(', ')} — refusing to record (fail-closed)`);
+    await page.evaluate(sels => window.__shooter.mask(sels, true), stepMasks);
     await page.evaluate(() => document.getElementById('__shooter-curtain')?.remove());
   }
+  if (!pageContext) pageContext = await page.evaluate(() => window.__shooter.context());
   await page.mouse.move(mouse.x, mouse.y);
 }
+// A click, a keypress or a redirect can load a new document, which drops the overlay,
+// the masks and the camera. Checked on every page load and after every step.
+let overlayReady = Promise.resolve();
+const ensureOverlay = page => (overlayReady = overlayReady.catch(() => {}).then(async () => {
+  for (let tries = 0; ; tries++) {
+    try {
+      await page.waitForLoadState('domcontentloaded');
+      if (!await page.evaluate(() => !!window.__shooter)) await injectOverlay(page);
+      return;
+    } catch (e) {
+      if (tries >= 4 || !/context was destroyed|navigat/i.test(e.message)) throw e;   // navigated mid-check: look again
+    }
+  }
+}));
 
 // ---------- step handlers ----------
 async function runStep(page, step, i) {
@@ -196,8 +273,7 @@ async function runStep(page, step, i) {
   log(`step ${i + 1}: ${kind}${typeof arg === 'string' ? ' ' + arg : ''}`);
   switch (kind) {
     case 'goto': {
-      await page.goto(typeof arg === 'string' ? arg : arg.url, { waitUntil: 'load' });
-      await injectOverlay(page);
+      await page.goto(new URL(typeof arg === 'string' ? arg : arg.url, page.url()).href, { waitUntil: 'load' });
       break;
     }
     case 'wait': {
@@ -212,14 +288,14 @@ async function runStep(page, step, i) {
       if (a.visible) await page.locator(a.visible).first().waitFor({ state: 'visible', timeout: (a.timeout ?? 5) * 1000 })
         .catch(() => fail(`step ${i + 1}: assert failed — not visible: ${a.visible}`));
       if (a.text) {
-        const found = await page.getByText(a.text).first().isVisible().catch(() => false);
-        if (!found) fail(`step ${i + 1}: assert failed — text not visible: ${a.text}`);
+        await page.getByText(a.text).first().waitFor({ state: 'visible', timeout: (a.timeout ?? 5) * 1000 })
+          .catch(() => fail(`step ${i + 1}: assert failed — text not visible: ${a.text}`));
       }
       break;
     }
     case 'move': case 'hover': {
       const a = typeof arg === 'string' ? { to: arg } : arg;
-      const to = Array.isArray(a.to) ? { x: a.to[0] * scale, y: a.to[1] * scale } : await targetPoint(page, a.to, a);
+      const to = Array.isArray(a.to) ? { x: a.to[0], y: a.to[1] } : await targetPoint(page, a.to, a, false);
       await movePointer(page, to, a.duration && secs(a.duration));
       break;
     }
@@ -229,8 +305,9 @@ async function runStep(page, step, i) {
       if (sel) await movePointer(page, await targetPoint(page, sel, a));
       await sleep(theme.timing.preClick * 1000);
       const clicks = kind === 'dblclick' ? 2 : 1;
-      for (let c = 0; c < clicks; c++) {
-        await page.mouse.down(); await sleep(90); await page.mouse.up();
+      for (let c = 1; c <= clicks; c++) {
+        // clickCount is what makes Chromium fire a real `dblclick`
+        await page.mouse.down({ clickCount: c }); await sleep(90); await page.mouse.up({ clickCount: c });
         if (clicks > 1) await sleep(80);
       }
       await sleep(theme.timing.postClick * 1000);
@@ -244,7 +321,7 @@ async function runStep(page, step, i) {
         await page.mouse.down(); await sleep(80); await page.mouse.up();
         await sleep(200);
       }
-      await page.keyboard.type(a.text, { delay: a.delay ?? theme.typing.delay });
+      await page.keyboard.type(String(a.text), { delay: a.delay ?? theme.typing.delay });
       break;
     }
     case 'press': {
@@ -278,12 +355,12 @@ async function runStep(page, step, i) {
       const id = await page.evaluate(cfg => window.__shooter.showCard(cfg), a);
       if (a.sticky) { stickyCards.push(id); break; }
       await sleep(duration * 1000);
-      await page.evaluate(id2 => window.__shooter.hideCard(id2), id);
+      await page.evaluate(id2 => window.__shooter?.hideCard(id2), id);
       await sleep(450);
       break;
     }
     case 'hidecards': {
-      for (const id of stickyCards.splice(0)) await page.evaluate(id2 => window.__shooter.hideCard(id2), id);
+      for (const id of stickyCards.splice(0)) await page.evaluate(id2 => window.__shooter?.hideCard(id2), id);
       await sleep(450);
       break;
     }
@@ -291,21 +368,22 @@ async function runStep(page, step, i) {
       if (arg === 'hide') { await page.evaluate(() => window.__shooter.ringHide()); await sleep(300); }
       else {
         const a = typeof arg === 'string' ? { to: arg } : arg;
-        await page.evaluate(({ sel, pad, dim }) => window.__shooter.ringShow(sel, pad, dim), { sel: a.to, pad: (a.pad ?? 10) * scale, dim: a.dim ?? 0 });
+        await page.evaluate(({ sel, pad, dim }) => window.__shooter.ringShow(sel, pad, dim), { sel: a.to, pad: a.pad ?? 10, dim: a.dim ?? 0 });
         await sleep(500);
       }
       break;
     }
     case 'mask': {
-      const missing = await page.evaluate(sels => window.__shooter.mask(Array.isArray(sels) ? sels : [sels]), arg);
+      const sels = [].concat(arg);
+      const missing = await page.evaluate(s => window.__shooter.mask(s), sels);
       if (missing.length) fail(`step ${i + 1}: mask selectors matched nothing: ${missing.join(', ')} (fail-closed)`);
+      stepMasks.push(...sels);
       break;
     }
     case 'scroll': {
       const a = typeof arg === 'string' ? { to: arg } : arg;
-      if (a.to) await page.locator(a.to).first().evaluate(el => el.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-      else await page.mouse.wheel(0, (a.by ?? 300) * scale);
-      await sleep(700);
+      if (a.to) await scrollTo(page.locator(a.to).first());
+      else { await page.mouse.wheel(0, a.by ?? 300); await sleep(700); }
       break;
     }
     default:
@@ -329,13 +407,12 @@ function atomically(out, work) {
 // A frame turns both exports into filter_complex graphs over three inputs
 // (master + plate + mask). The webm master always stays full-bleed, so the frame
 // can be changed or dropped by re-exporting — never by re-recording.
-const frameInputs = f => ['-loop', '1', '-i', f.paths.plate, '-loop', '1', '-i', f.paths.mask];
 
 function exportMp4(webm, out, fps, frame) {
   const enc = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart'];
   atomically(out, tmp => ffmpeg(frame
-    ? ['-i', webm, ...frameInputs(frame), '-filter_complex',
+    ? ['-i', webm, ...frameInputs(frame.paths, fps), '-filter_complex',
       `${frameGraph(frame.plan, `fps=${fps}`)};[framed]format=yuv420p[out]`,
       '-map', '[out]', '-f', 'mp4', ...enc, tmp]
     : ['-i', webm, '-f', 'mp4',
@@ -349,8 +426,9 @@ function exportMp4(webm, out, fps, frame) {
 function exportGif(webm, out, { fps = 12, width = 960, colors, dither, start, duration } = {}, frame) {
   // Gradient wallpapers band badly in a 128-colour bayer palette; 256 + error
   // diffusion is both smoother AND smaller here (diffusion at 128 colours makes
-  // per-pixel noise that kills inter-frame compression). Unframed keeps the
-  // cheaper defaults.
+  // per-pixel noise that kills inter-frame compression). The framed palette also counts
+  // whole frames: `diff` skips the static wallpaper, which then dithers into dotted patches.
+  // Unframed keeps the cheaper defaults.
   const nColors = colors ?? (frame ? 256 : 128);
   const dth = dither ?? (frame ? 'sierra2_4a' : 'bayer:bayer_scale=5');
   const palette = out + '.palette.png';
@@ -360,13 +438,13 @@ function exportGif(webm, out, { fps = 12, width = 960, colors, dither, start, du
   atomically(out, tmp => {
     if (frame) {
       const g = frameGraph(frame.plan, `fps=${fps}`);
-      ffmpeg([...seek, '-i', webm, ...frameInputs(frame), '-filter_complex',
-        `${g};[framed]${post},palettegen=max_colors=${nColors}:stats_mode=diff`, '-frames:v', '1', palette]);
-      ffmpeg([...seek, '-i', webm, ...frameInputs(frame), '-i', palette, '-f', 'gif', '-filter_complex',
+      ffmpeg([...seek, '-i', webm, ...frameInputs(frame.paths, fps), '-filter_complex',
+        `${g};[framed]${post},palettegen=max_colors=${nColors}:stats_mode=full`, '-frames:v', '1', '-update', '1', palette]);
+      ffmpeg([...seek, '-i', webm, ...frameInputs(frame.paths, fps), '-pattern_type', 'none', '-i', palette, '-f', 'gif', '-filter_complex',
         `${g};[framed]${post}[x];[x][3:v]paletteuse=dither=${dth}:diff_mode=rectangle`, '-loop', '0', tmp]);
     } else {
-      ffmpeg([...seek, '-i', webm, '-vf', `${vf},palettegen=max_colors=${nColors}:stats_mode=diff`, palette]);
-      ffmpeg([...seek, '-i', webm, '-i', palette, '-f', 'gif', '-lavfi',
+      ffmpeg([...seek, '-i', webm, '-vf', `${vf},palettegen=max_colors=${nColors}:stats_mode=diff`, '-frames:v', '1', '-update', '1', palette]);
+      ffmpeg([...seek, '-i', webm, '-pattern_type', 'none', '-i', palette, '-f', 'gif', '-lavfi',
         `${vf}[x];[x][1:v]paletteuse=dither=${dth}:diff_mode=rectangle`, '-loop', '0', tmp]);
     }
     rmSync(palette, { force: true });
@@ -379,15 +457,18 @@ function log(msg) { console.error('[shooter] ' + msg); }
 function fail(msg) { console.error('[shooter] ERROR: ' + msg); process.exit(1); }
 
 const t0 = Date.now();
-const browser = await chromium.launch({ headless: !headed });
+const { chromium } = await import('playwright').catch(noDeps);
+const browser = await chromium.launch({ headless: !headed, args: [`--force-device-scale-factor=${scale}`] });
 const context = await browser.newContext({
   viewport: view,
+  deviceScaleFactor: scale,
+  bypassCSP: true,   // a strict Content-Security-Policy would refuse the injected overlay
   colorScheme: scenario.colorScheme ?? 'light',
   ...(scenario.storageState ? { storageState: resolve(dirname(scenarioPath), scenario.storageState) } : {}),
   ...(scenario.locale ? { locale: scenario.locale } : {}),
   ...(scenario.timezone ? { timezoneId: scenario.timezone } : {}),
 });
-if (scenario.mask?.length) {
+if (curtained) {
   // fail-closed masking: every navigation paints an opaque curtain at
   // document-start; the recorder lifts it only after masks are re-applied.
   await context.addInitScript(() => {
@@ -404,41 +485,44 @@ if (scenario.frozenTime) {
   const epoch = new Date(scenario.frozenTime).getTime();
   if (Number.isNaN(epoch)) fail(`frozenTime is not a date: ${scenario.frozenTime}`);
   await context.addInitScript(e => {
-    const RealDate = Date;
     const now = () => e;
-    // eslint-disable-next-line no-global-assign
-    Date = class extends RealDate {
-      constructor(...a) { a.length ? super(...a) : super(e); }
-      static now() { return now(); }
-    };
+    Date = new Proxy(Date, {
+      construct: (T, a, N) => Reflect.construct(T, a.length ? a : [e], N),
+      apply: T => new T(e).toString(),
+      get: (T, k) => (k === 'now' ? now : T[k]),
+    });
   }, epoch);
 }
 const page = await context.newPage();
 
 let url = scenario.url;
-if (!/^[a-z]+:/.test(url)) url = pathToFileURL(resolve(dirname(scenarioPath), url)).href;
+if (!isUrl(url)) url = pathToFileURL(resolve(dirname(scenarioPath), url)).href;
 await page.goto(url, { waitUntil: 'load' });
-if (scenario.mask?.length) {
+if (curtained) {
   // masks (and their curtain teardown) must exist before the first captured frame
   await injectOverlay(page);
-  await page.screencast.start({ path: webmPath, size: view });
+  await page.screencast.start({ path: webmPath, size: raster, fps: Math.round(captureFps) });
 } else {
-  await page.screencast.start({ path: webmPath, size: view });
+  await page.screencast.start({ path: webmPath, size: raster, fps: Math.round(captureFps) });
   await injectOverlay(page);
 }
+page.on('domcontentloaded', () => ensureOverlay(page).catch(() => {}));   // the next step re-checks and reports
 await sleep(400); // lead-in frames
 
 let stopped = false;
 const stopCast = async () => { if (!stopped) { stopped = true; await page.screencast.stop(); } };
 let frame = null;
 try {
-  for (let i = 0; i < scenario.steps.length; i++) await runStep(page, scenario.steps[i], i);
+  for (let i = 0; i < scenario.steps.length; i++) {
+    await runStep(page, scenario.steps[i], i);
+    await ensureOverlay(page);
+  }
   await sleep(600); // tail frames
   await stopCast();
   // Plate + mask are rendered by the browser we already have open, in a FRESH
   // context so the mask curtain and frozen-time init scripts can't reach them.
   if (!webmOnly && scenario.output?.frame) {
-    const plan = framePlan({ frame: scenario.output.frame, view, scale, context: pageContext });
+    const plan = framePlan({ frame: scenario.output.frame, view: raster, scale, context: pageContext });
     frame = { plan, paths: await renderLayers(browser, plan, outDir, name) };
     log(`frame: ${plan.canvas.w}x${plan.canvas.h} canvas · ${plan.innerW}x${plan.innerH} video · `
       + `background ${plan.backgroundName} (${plan.isDark ? 'dark' : 'light'} app)`
@@ -451,7 +535,7 @@ try {
 log(`recorded ${webmPath} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
 if (!webmOnly) {
-  const fps = scenario.output?.fps ?? 30;
+  const fps = captureFps;
   if (scenario.output?.mp4 !== false) {
     const mp4 = join(outDir, name + '.mp4');
     exportMp4(webmPath, mp4, fps, frame);

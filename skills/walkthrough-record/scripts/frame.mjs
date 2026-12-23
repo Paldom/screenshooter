@@ -185,6 +185,12 @@ const escapeHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': 
 // Inputs: 0 = webm master, 1 = plate.png (-loop 1), 2 = mask.png (-loop 1).
 // shortest=1 on BOTH framesync filters: the looped stills never EOF, so without it
 // the last video frame repeats forever and the encode never terminates.
+// `-framerate` matters: the plate is the overlay's main input, so its rate becomes the
+// output's rate, and a looped still defaults to 25 fps whatever the scenario asked for.
+// `-pattern_type none` keeps a `%d` in the file name from being read as an image sequence.
+export const frameInputs = (paths, fps) =>
+  [paths.plate, paths.mask].flatMap(p => ['-loop', '1', '-framerate', String(fps), '-pattern_type', 'none', '-i', p]);
+
 export function frameGraph(g, pre) {
   return `[0:v]${pre},scale=${g.innerW}:${g.innerH}:flags=lanczos,format=rgba[v];`
     + `[2:v]format=gray[m];[v][m]alphamerge=shortest=1[va];`
@@ -282,6 +288,8 @@ if (process.argv[1]?.endsWith('frame.mjs') && process.argv.includes('--self-test
   assert(graph.includes('alphamerge=shortest=1') && graph.includes('overlay=') && graph.includes('shortest=1'),
     'both framesync filters terminate on the video');
   assert(graph.endsWith('[framed]'), 'graph exposes [framed]');
+  assert(frameInputs({ plate: 'p', mask: 'm' }, 60).join(' ').match(/-framerate 60 .*?-i [pm]/g)?.length === 2,
+    'looped stills run at the export frame rate, not the 25 fps default');
 
   console.error('[frame] self-test OK');
 }

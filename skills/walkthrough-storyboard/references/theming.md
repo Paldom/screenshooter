@@ -49,7 +49,7 @@ timing:
 
 | Preset | Look | When |
 | --- | --- | --- |
-| *(default)* | Dark glass cards, coral accent | Light apps, high-energy product tours |
+| *(no `theme:` key)* | Dark glass cards, coral accent | Light apps, high-energy product tours |
 | `indigo` | Dark glass, periwinkle accent, calmer easing | Brand-neutral SaaS, B2B |
 | `paper` | White cards, dark ink, indigo accent + light cursor | Dark-themed apps |
 | `verdigris` | Deep botanical glass, luminous mint, springy easing | Cinematic contrast over light UIs |
@@ -112,7 +112,9 @@ an explicit accent.
 
 - **Contrast:** card text vs card background ≥ 4.5:1 (WCAG 2.2 AA, 3:1 for
   large text; 7:1 for AAA margin — https://www.w3.org/TR/WCAG22/#contrast-minimum).
-  The default and both presets clear AAA.
+  Every bundled preset keeps card title and body above 4.5:1 over light and dark
+  pages. The small kicker line drops to 4.3–4.4:1 in `evergreen` and `paper` when a
+  dark page shows through; set a darker `accent` if the kicker carries meaning.
 - Match the accent to ONE brand color; keep the ripple and accent the same hue
   family or the video reads as two products.
 - `movement.arc: 0` + faster `speed` reads mechanical/test-like; the defaults
